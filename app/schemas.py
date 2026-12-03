@@ -74,5 +74,20 @@ class BackfillIn(BaseModel):
     investigator: str | None = None
 
 
+# --------------------------------------------------------------------------- #
+# 跳题规则质检覆盖：试填样卷
+# --------------------------------------------------------------------------- #
+class SampleSheetIn(BaseModel):
+    """一份试填样卷：编号 + 答案 + 实测出现的题号。"""
+
+    sample_id: str = Field(min_length=1, max_length=64)
+    answers: dict[str, str] = Field(default_factory=dict)
+    observed: list[str] = Field(default_factory=list)
+
+
+class QASamplesIn(BaseModel):
+    samples: list[SampleSheetIn] = Field(default_factory=list, max_length=1000)
+
+
 # 供脚本/文档参考的响应示例类型（不强制校验）
 JsonDict = dict[str, Any]

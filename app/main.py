@@ -15,7 +15,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
-from app import config, models, seed, services
+from app import config, models, qa, seed, services
 from app.database import get_db, init_db
 from app.domain import ApiError, rules_map
 from app.schemas import (
@@ -25,6 +25,7 @@ from app.schemas import (
     ImportBundleIn,
     ImportResponsesIn,
     ImportRulesIn,
+    QASamplesIn,
 )
 
 
@@ -51,6 +52,8 @@ app = FastAPI(
         "条件题只依赖一道更早的题，前题该答且命中指定选项才该答；"
         "按题领单并下发回填凭据；质检更正后名单按新答案重算；"
         "回填时校验路径前题领单后是否被改过、本题是否已填。"
+        "另提供跳题规则质检覆盖：核对试填样卷（漏答/多答/答案无效/实测题号不符"
+        "整份不计入覆盖），并沿用有效样卷生成补齐覆盖的最少新卷。"
     ),
     lifespan=lifespan,
 )
@@ -216,3 +219,26 @@ def due_preview(
     rules = rules_map(db)
     answers = services._answers_map(db, household_id)  # noqa: SLF001
     return {"ok": True, **due_explanation(question_id, answers, rules)}
+
+
+# --------------------------------------------------------------------------- #
+# 跳题规则质检覆盖（换规则后哪些分支还要重测）
+# --------------------------------------------------------------------------- #
+@app.get("/api/qa/branches", tags=["qa"])
+def qa_branches(db: Session = Depends(get_db)) -> dict[str, Any]:
+    """读取现行题目与跳题规则，列出全部待覆盖分支（每道条件题 × 前题各选项）。"""
+    return {"ok": True, **qa.branch_requirements(db)}
+
+
+@app.post("/api/qa/evaluate", tags=["qa"])
+def qa_evaluate(body: QASamplesIn, db: Session = Depends(get_db)) -> dict[str, Any]:
+    """沿整条跳题路径核对试填样卷：漏答/多答/答案无效/实测题号与规则不符的
+    样卷列出编号与原因，整份不计入覆盖；返回各分支覆盖情况。"""
+    return {"ok": True, **qa.evaluate(db, body.samples)}
+
+
+@app.post("/api/qa/plan", tags=["qa"])
+def qa_plan(body: QASamplesIn, db: Session = Depends(get_db)) -> dict[str, Any]:
+    """沿用通过核对的样卷，生成补齐覆盖所需的最少新卷；
+    每份新卷给出所有应答题的答案与预期出现的题号。"""
+    return {"ok": True, **qa.plan(db, body.samples)}

@@ -1,0 +1,59 @@
+{
+  "_doc": "跳题规则质检覆盖演示用试填样卷。S-101~S-104 为通过核对的有效样卷（覆盖部分分支）；S-105~S-109 各含一类典型问题，用于演示『整份不计入覆盖』。scripts/qa_trial.py 会把 samples 数组 POST 到 /api/qa/evaluate 与 /api/qa/plan。",
+  "samples": [
+    {
+      "sample_id": "S-101",
+      "_comment": "有效：集中供暖链 Q01->Q02->Q03->Q04 全部命中触发项",
+      "answers": {"Q01": "central", "Q02": "meter", "Q03": "faulty", "Q04": "reported", "Q10": "s2", "Q11": "yes", "Q12": "r1000_3000"},
+      "observed": ["Q01", "Q02", "Q03", "Q04", "Q10", "Q11", "Q12"]
+    },
+    {
+      "sample_id": "S-102",
+      "_comment": "有效：Q02=area 未命中 meter，Q03 应跳过",
+      "answers": {"Q01": "central", "Q02": "area", "Q10": "s1", "Q11": "no", "Q12": "lt1000"},
+      "observed": ["Q01", "Q02", "Q10", "Q11", "Q12"]
+    },
+    {
+      "sample_id": "S-103",
+      "_comment": "有效：燃气链 Q01=gas -> Q05=wall_hung -> Q06 出现",
+      "answers": {"Q01": "gas", "Q05": "wall_hung", "Q06": "done", "Q10": "s3", "Q11": "partial", "Q12": "r3000_5000"},
+      "observed": ["Q01", "Q05", "Q06", "Q10", "Q11", "Q12"]
+    },
+    {
+      "sample_id": "S-104",
+      "_comment": "有效：电采暖链 Q01=electric -> Q07=heater -> Q08 出现",
+      "answers": {"Q01": "electric", "Q07": "heater", "Q08": "gt8", "Q10": "s4", "Q11": "yes", "Q12": "gt5000"},
+      "observed": ["Q01", "Q07", "Q08", "Q10", "Q11", "Q12"]
+    },
+    {
+      "sample_id": "S-105",
+      "_comment": "漏答：Q03=faulty 时 Q04 该答却未答（实测题号也漏了 Q04）",
+      "answers": {"Q01": "central", "Q02": "meter", "Q03": "faulty", "Q10": "s2", "Q11": "yes", "Q12": "lt1000"},
+      "observed": ["Q01", "Q02", "Q03", "Q10", "Q11", "Q12"]
+    },
+    {
+      "sample_id": "S-106",
+      "_comment": "多答：Q05=stove 未命中 wall_hung，Q06 不该答却答了",
+      "answers": {"Q01": "gas", "Q05": "stove", "Q06": "done", "Q10": "s1", "Q11": "no", "Q12": "lt1000"},
+      "observed": ["Q01", "Q05", "Q06", "Q10", "Q11", "Q12"]
+    },
+    {
+      "sample_id": "S-107",
+      "_comment": "答案无效：Q03 的 broken 不是合法选项",
+      "answers": {"Q01": "central", "Q02": "meter", "Q03": "broken", "Q10": "s2", "Q11": "yes", "Q12": "lt1000"},
+      "observed": ["Q01", "Q02", "Q03", "Q10", "Q11", "Q12"]
+    },
+    {
+      "sample_id": "S-108",
+      "_comment": "实测题号与规则不符：Q07=ac 时 Q08 应跳过，实测却出现了 Q08",
+      "answers": {"Q01": "electric", "Q07": "ac", "Q10": "s1", "Q11": "yes", "Q12": "lt1000"},
+      "observed": ["Q01", "Q07", "Q08", "Q10", "Q11", "Q12"]
+    },
+    {
+      "sample_id": "S-109",
+      "_comment": "未知题号：Q99 不在现行问卷中（答案无效）",
+      "answers": {"Q01": "coal", "Q99": "x", "Q10": "s2", "Q11": "no", "Q12": "lt1000"},
+      "observed": ["Q01", "Q10", "Q11", "Q12"]
+    }
+  ]
+}

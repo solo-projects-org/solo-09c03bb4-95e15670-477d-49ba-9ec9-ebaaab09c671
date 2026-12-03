@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+import json
 import os
 import sys
 import tempfile
@@ -270,6 +271,109 @@ def main() -> int:
     n_q04 = db2.query(models.Answer).filter_by(household_id="HH-002", question_id="Q04").one()
     check("新数据库会话可读到回填结果（SQLite 持久化）", n_q04.value == "pending")
     db2.close()
+
+    # ------------------------------------------------------------------ #
+    # G. 跳题规则质检覆盖：样卷核对 / 最少新卷 / 换规则补测
+    # ------------------------------------------------------------------ #
+    section("G. 跳题规则质检覆盖")
+    r = client.post("/api/admin/reset-demo")
+    check("重置演示库 200", r.status_code == 200, r.text)
+
+    r = client.get("/api/qa/branches")
+    meta = r.json()["questionnaire"]
+    check("待覆盖分支 28 条（11 题/7 规则，上限 40）",
+          r.status_code == 200 and meta["branch_count"] == 28 and meta["max_questions"] == 40,
+          r.text[:200])
+    bmap = {b["branch_id"]: b for b in r.json()["branches"]}
+    check("分支语义：命中触发项应出现、未命中应跳过",
+          bmap["Q01=central->Q02"]["expected_behavior"] == "appear"
+          and bmap["Q01=gas->Q02"]["expected_behavior"] == "skip")
+
+    qa_samples = json.loads((ROOT / "app" / "data" / "qa_samples.json").read_text(encoding="utf-8"))["samples"]
+    qa_samples = [{k: v for k, v in s.items() if not k.startswith("_")} for s in qa_samples]
+
+    r = client.post("/api/qa/evaluate", json={"samples": qa_samples})
+    ev = r.json()
+    check("9 份样卷：4 有效 / 5 无效",
+          ev["samples"] == {"total": 9, "valid": 4, "invalid": 5}, r.text[:200])
+
+    def codes(sid: str) -> list[str]:
+        return [x["code"] for i in ev["invalid_samples"] if i["sample_id"] == sid for x in i["reasons"]]
+
+    check("S-105 漏答 + 实测不符", codes("S-105") == ["MISSING_ANSWER", "OBSERVED_MISMATCH"], str(codes("S-105")))
+    check("S-106 多答 + 实测不符", codes("S-106") == ["EXTRA_ANSWER", "OBSERVED_MISMATCH"], str(codes("S-106")))
+    check("S-107 答案无效", codes("S-107") == ["OPTION_INVALID"], str(codes("S-107")))
+    check("S-108 实测题号与规则不符", codes("S-108") == ["OBSERVED_MISMATCH"], str(codes("S-108")))
+    check("S-109 未知题号", codes("S-109") == ["UNKNOWN_QUESTION"], str(codes("S-109")))
+    check("有效样卷覆盖 14/28 条分支",
+          ev["coverage"]["covered"] == 14 and ev["coverage"]["uncovered"] == 14, str(ev["coverage"]))
+
+    r = client.post("/api/qa/plan", json={"samples": qa_samples})
+    plan = r.json()
+    check("沿用 4 份有效样卷，生成最少 10 份新卷",
+          plan["plan"]["new_sheet_count"] == 10
+          and plan["plan"]["reused_valid_samples"] == ["S-101", "S-102", "S-103", "S-104"],
+          json.dumps(plan["plan"], ensure_ascii=False))
+    check("新卷覆盖全部未覆盖分支、无遗漏",
+          plan["plan"]["remaining_uncovered_after_plan"] == []
+          and {bid for s in plan["new_sheets"] for bid in s["covers_branches"]}
+          == set(ev["coverage"]["uncovered_branch_ids"]))
+    check("新卷自洽：答案集合 == 预期出现题号集合",
+          all(set(s["answers"]) == set(s["expected_questions"]) for s in plan["new_sheets"]))
+
+    reuse = [s for s in qa_samples if s["sample_id"] in plan["plan"]["reused_valid_samples"]]
+    generated = [{"sample_id": s["sheet_id"], "answers": s["answers"], "observed": s["expected_questions"]}
+                 for s in plan["new_sheets"]]
+    r = client.post("/api/qa/evaluate", json={"samples": reuse + generated})
+    check("复用样卷 + 新卷 -> 28/28 全覆盖",
+          r.json()["coverage"]["covered"] == 28 and r.json()["samples"]["invalid"] == 0,
+          r.text[:200])
+
+    # 换规则：改 Q06/Q08 触发项 + 新增 Q12<-Q11(yes)
+    qs = client.get("/api/questions").json()["questions"]
+    new_rules = [
+        {"target_question_id": "Q02", "predecessor_question_id": "Q01", "trigger_option": "central"},
+        {"target_question_id": "Q03", "predecessor_question_id": "Q02", "trigger_option": "meter"},
+        {"target_question_id": "Q04", "predecessor_question_id": "Q03", "trigger_option": "faulty"},
+        {"target_question_id": "Q05", "predecessor_question_id": "Q01", "trigger_option": "gas"},
+        {"target_question_id": "Q06", "predecessor_question_id": "Q05", "trigger_option": "stove"},
+        {"target_question_id": "Q07", "predecessor_question_id": "Q01", "trigger_option": "electric"},
+        {"target_question_id": "Q08", "predecessor_question_id": "Q07", "trigger_option": "ac"},
+        {"target_question_id": "Q12", "predecessor_question_id": "Q11", "trigger_option": "yes"},
+    ]
+    r = client.post("/api/admin/import/rules", json={
+        "questions": [{"id": q["id"], "title": q["title"], "order_index": q["order_index"],
+                       "qtype": q["qtype"], "options": q["options"]} for q in qs],
+        "rules": new_rules,
+    })
+    check("换规则：8 条新规则导入成功", r.status_code == 200 and r.json()["import"]["rules_replaced"] == 8, r.text[:200])
+    r = client.get("/api/qa/branches")
+    check("换规则后分支 31 条", r.json()["questionnaire"]["branch_count"] == 31)
+
+    r = client.post("/api/qa/evaluate", json={"samples": qa_samples})
+    ev2 = r.json()
+    check("换规则后仅 S-101 仍有效（其余需重测）",
+          ev2["valid_sample_ids"] == ["S-101"], str(ev2["valid_sample_ids"]))
+    r = client.post("/api/qa/plan", json={"samples": qa_samples})
+    plan2 = r.json()
+    check("换规则后补测需 13 份新卷", plan2["plan"]["new_sheet_count"] == 13,
+          json.dumps(plan2["plan"], ensure_ascii=False))
+    reuse2 = [s for s in qa_samples if s["sample_id"] in plan2["plan"]["reused_valid_samples"]]
+    generated2 = [{"sample_id": s["sheet_id"], "answers": s["answers"], "observed": s["expected_questions"]}
+                  for s in plan2["new_sheets"]]
+    r = client.post("/api/qa/evaluate", json={"samples": reuse2 + generated2})
+    check("补测后 31/31 全覆盖", r.json()["coverage"]["covered"] == 31, r.text[:200])
+
+    # 题面约束：超过 40 题 -> 422
+    r = client.post("/api/admin/import/rules", json={
+        "questions": [{"id": f"X{i:02d}", "title": f"题{i}", "order_index": i,
+                       "options": [{"value": "a", "label": "A"}]} for i in range(1, 42)],
+        "rules": [],
+    })
+    check("导入 41 题成功（导入本身不限）", r.status_code == 200, r.text[:200])
+    r = client.get("/api/qa/branches")
+    check("超过 40 题 -> 422 QA_LIMIT_EXCEEDED",
+          r.status_code == 422 and r.json()["error"]["code"] == "QA_LIMIT_EXCEEDED", r.text[:200])
 
     section("自测汇总")
     print(f"PASS={PASS}  FAIL={FAIL}")
